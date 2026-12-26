@@ -10,13 +10,11 @@ imported by Hermes as ``hermes_plugins.web__yandex``).
 
 from __future__ import annotations
 
-try:
+if __package__:
     from .provider import YandexWebSearchProvider
-except ImportError:
-    # Imported without a parent package (e.g. by test tooling / linting
-    # walking the plugin dir). Hermes always imports this as a package member, so
-    # the relative import above still works at runtime.
-    YandexWebSearchProvider = None  # type: ignore[assignment]
+else:
+    # Some test runners import this file outside its package.
+    YandexWebSearchProvider = None
 
 
 def register(ctx) -> None:

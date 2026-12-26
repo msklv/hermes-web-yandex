@@ -152,6 +152,37 @@ import json; print(json.dumps(YandexWebSearchProvider().search('кофемаши
 | Region | `225` (Россия), `SEARCH_TYPE_RU` / `LOCALIZATION_RU`, `fixTypoMode` on |
 | Limit | `limit` clamped to `groupsOnPage` [1..20] |
 
+## Reliability in 1.3.0
+
+The provider sends the region at the top level of the [REST request](https://aistudio.yandex.ru/ru/docs/search-api/api-ref/WebSearch/search).
+It accepts integer limits and integer strings, clamping both the request and the
+returned hits to 1–20. Blank queries and invalid limits fail before any HTTP call.
+
+The XML parser handles compact and multiline documents, entities and nested
+highlights. Empty responses and [search code 15](https://aistudio.yandex.ru/ru/docs/search-api/reference/error-codes)
+return an empty list. Invalid JSON, Base64, UTF-8, XML and other API errors
+return `success: false`.
+
+HTTP 429, 500, 502, 503 and 504 allow two retries after 0.5 and 1 second.
+A numeric Retry-After of up to 5 seconds increases the delay if needed.
+Longer or unsupported values stop retries. Transport errors and timeouts
+are returned immediately to avoid repeating a possibly billed POST.
+
+## Development
+
+In a separate virtual environment, run the offline tests from the repository root.
+
+```sh
+python -m pip install -r requirements.txt -r requirements-dev.txt
+ruff check .
+ruff format --check .
+python -m pytest --cov=. --cov-report=term-missing --cov-fail-under=90
+```
+
+CI checks Python 3.10–3.14 with the pinned HTTPX version and runs an additional
+compatibility check with HTTPX 0.29.0 on Python 3.14. Tests use a stub Hermes
+interface and intercepted HTTP requests. They require no API key.
+
 ## License
 
 MIT

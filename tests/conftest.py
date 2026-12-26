@@ -1,10 +1,5 @@
-"""Test harness for the Hermes plugin outside the Hermes runtime.
+"""Load the plugin as a package with minimal Hermes stand-ins."""
 
-provider.py does ``from agent.web_search_provider import ...`` at import time — that
-package only exists inside a running Hermes install. We inject minimal stand-ins and
-load ``provider.py`` by file path so the plugin's ``__init__.py`` (which does a
-relative import and is not a real package here) is never touched.
-"""
 import importlib.util
 import os
 import sys
@@ -31,10 +26,8 @@ agent.web_search_provider = ws_prov
 sys.modules["agent"] = agent
 sys.modules["agent.web_search_provider"] = ws_prov
 
-# --- load provider.py directly (bypasses the non-package __init__.py) -----
-PROVIDER_PATH = Path(__file__).resolve().parent.parent / "provider.py"
-_spec = importlib.util.spec_from_file_location("provider", PROVIDER_PATH)
-_provider = importlib.util.module_from_spec(_spec)
-sys.modules["provider"] = _provider
-assert _spec.loader is not None
-_spec.loader.exec_module(_provider)
+path = Path(__file__).resolve().parents[1] / "__init__.py"
+spec = importlib.util.spec_from_file_location("hermes_plugins.web__yandex", path)
+plugin = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = plugin
+spec.loader.exec_module(plugin)

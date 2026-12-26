@@ -20,7 +20,8 @@ from __future__ import annotations
 
 import base64
 import logging
-import re
+import time
+import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional
 
 from agent.web_search_provider import WebSearchProvider
@@ -31,7 +32,7 @@ _WEB_SEARCH_URL = "https://searchapi.api.cloud.yandex.net/v2/web/search"
 _DEFAULT_TIMEOUT = 20
 
 # Default region 225 = Russia; 213 = Moscow. The v2 API biases ranking toward it.
-_DEFAULT_REGION_RU = 225
+_DEFAULT_REGION_RU = "225"
 _SEARCH_TYPE_RU = "SEARCH_TYPE_RU"
 _LOCALIZATION_RU = "LOCALIZATION_RU"
 
@@ -46,61 +47,80 @@ def _env(name: str) -> str:
 # XML response helpers
 # ---------------------------------------------------------------------------
 
-def _split_docs(xml_content: str) -> List[str]:
-    """Split the response XML into individual ``<doc>`` blocks (lossy but robust)."""
-    docs: List[str] = []
-    current: List[str] = []
-    in_doc = False
-    for line in xml_content.split("\n"):
-        if not in_doc and "<doc " in line and "id=" in line:
-            in_doc = True
-            current = [line]
-        elif in_doc and "</doc>" in line:
-            current.append(line)
-            docs.append("\n".join(current))
-            in_doc = False
-        elif in_doc:
-            current.append(line)
-    return docs
 
-
-def _clean(text: Optional[str]) -> str:
-    if not text:
+def _text(element: Optional[ET.Element]) -> str:
+    if element is None:
         return ""
-    return re.sub(r"</?hlword>", "", text).strip()
-
-
-def _find_one(pattern: str, text: str) -> Optional[str]:
-    m = re.search(pattern, text)
-    return m.group(1) if m else None
-
-
-def _find_all(pattern: str, text: str) -> List[str]:
-    return re.findall(pattern, text)
+    return " ".join("".join(element.itertext()).split())
 
 
 def _parse_docs(xml_content: str) -> List[Dict[str, Any]]:
-    results: List[Dict[str, Any]] = []
-    for doc_string in _split_docs(xml_content):
-        url = _find_one(r"<url>(.*?)</url>", doc_string)
-        if not url:
-            continue
-        content = (
-            _find_one(r"<headline>(.*?)</headline>", doc_string)
-            or _find_one(r"<title>(.*?)</title>", doc_string)
-            or " ".join(p for p in _find_all(r"<passage>(.*?)</passage>", doc_string) if p)
-            or _find_one(r"<extended-text>(.*?)</extended-text>", doc_string)
+    if "<!DOCTYPE" in xml_content:
+        raise ValueError("Unexpected XML document type")
+    root = ET.fromstring(xml_content)
+    response = root if root.tag == "response" else root.find("response")
+    if response is None:
+        raise ValueError("Missing search response")
+    error = response.find("error")
+    if error is not None:
+        if error.get("code") == "15":
+            return []
+        raise ValueError("Search API error")
+
+    results = []
+    for doc in response.iter("doc"):
+        url = _text(doc.find("url"))
+        title = (
+            _text(doc.find("headline"))
+            or _text(doc.find("title"))
+            or " ".join(filter(None, map(_text, doc.iter("passage"))))
+            or _text(doc.find("extended-text"))
         )
-        if not content:
-            continue
-        title = _clean(content)
-        results.append({"url": url, "title": title, "description": title})
+        if url and title:
+            results.append(
+                {
+                    "url": url,
+                    "title": title,
+                    "description": title,
+                    "position": len(results) + 1,
+                }
+            )
     return results
+
+
+def _request(httpx, body, api_key):
+    # Retry explicit temporary HTTP failures only. A timed-out POST may already be billed.
+    for delay in (0.5, 1.0, None):
+        response = httpx.post(
+            _WEB_SEARCH_URL,
+            json=body,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Api-Key {api_key}",
+            },
+            timeout=_DEFAULT_TIMEOUT,
+        )
+        if delay is None or response.status_code not in (429, 500, 502, 503, 504):
+            break
+        retry_after = response.headers.get("Retry-After")
+        if retry_after is not None:
+            # Do not retry early when the server requests a long wait or gives a date.
+            if (
+                not retry_after.isdecimal()
+                or len(retry_after) > 2
+                or int(retry_after) > 5
+            ):
+                break
+            delay = max(delay, int(retry_after))
+        time.sleep(delay)
+    response.raise_for_status()
+    return response
 
 
 # ---------------------------------------------------------------------------
 # Provider
 # ---------------------------------------------------------------------------
+
 
 class YandexWebSearchProvider(WebSearchProvider):
     """Search-only Yandex provider using the Yandex Cloud Search API v2.
@@ -156,7 +176,17 @@ class YandexWebSearchProvider(WebSearchProvider):
 
         folder_id = _env("YANDEX_SEARCH_FOLDER_ID") or _env("FOLDER_ID") or ""
 
-        groups_on_page = max(1, min(int(limit), 20))
+        if not isinstance(query, str) or not query.strip():
+            return {
+                "success": False,
+                "error": "Search query must be a non-empty string",
+            }
+        try:
+            if isinstance(limit, bool) or not isinstance(limit, (str, int)):
+                raise ValueError
+            limit = max(1, min(int(limit), 20))
+        except ValueError:
+            return {"success": False, "error": "Search limit must be an integer"}
 
         body: Dict[str, Any] = {
             "query": {
@@ -164,9 +194,9 @@ class YandexWebSearchProvider(WebSearchProvider):
                 "queryText": query,
                 "fixTypoMode": "FIX_TYPO_MODE_ON",  # helps Russian queries a lot
                 "familyMode": "FAMILY_MODE_NONE",
-                "region": _DEFAULT_REGION_RU,
             },
-            "groupSpec": {"groupsOnPage": groups_on_page},
+            "region": _DEFAULT_REGION_RU,
+            "groupSpec": {"groupsOnPage": str(limit)},
             "l10n": _LOCALIZATION_RU,
             "responseFormat": "FORMAT_XML",  # cheapest format; rawData is base64 XML
         }
@@ -179,42 +209,22 @@ class YandexWebSearchProvider(WebSearchProvider):
             return {"success": False, "error": f"httpx is required: {exc}"}
 
         try:
-            resp = httpx.post(
-                _WEB_SEARCH_URL,
-                json=body,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Api-Key {api_key}",
-                },
-                timeout=_DEFAULT_TIMEOUT,
-            )
-            resp.raise_for_status()
+            resp = _request(httpx, body, api_key)
         except httpx.HTTPStatusError as exc:
-            logger.warning("Yandex Search HTTP error: %s", exc)
-            return {
-                "success": False,
-                "error": f"Yandex Search returned HTTP {exc.response.status_code}",
-            }
-        except httpx.RequestError as exc:
-            logger.warning("Yandex Search request error: %s", exc)
-            return {"success": False, "error": f"Could not reach Yandex Search: {exc}"}
+            status = exc.response.status_code
+            logger.warning("Yandex Search returned HTTP %d", status)
+            return {"success": False, "error": f"Yandex Search returned HTTP {status}"}
+        except (httpx.RequestError, UnicodeError) as exc:
+            logger.warning("Yandex Search request failed (%s)", type(exc).__name__)
+            return {"success": False, "error": "Could not reach Yandex Search"}
 
         try:
-            payload = resp.json()
-            xml_content = base64.b64decode(payload["rawData"]).decode("utf-8")
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Yandex Search parse error: %s", exc)
+            raw = resp.json()["rawData"]
+            xml_content = base64.b64decode(raw, validate=True).decode("utf-8")
+            web_results = _parse_docs(xml_content)[:limit]
+        except (KeyError, TypeError, ValueError, ET.ParseError) as exc:
+            logger.warning("Yandex Search parse error (%s)", type(exc).__name__)
             return {"success": False, "error": "Could not parse Yandex Search response"}
 
-        web_results = [
-            {
-                "title": hit["title"],
-                "url": hit["url"],
-                "description": hit["description"],
-                "position": i + 1,
-            }
-            for i, hit in enumerate(_parse_docs(xml_content)[:limit])
-        ]
-
-        logger.info("Yandex Search '%s': %d results", query, len(web_results))
+        logger.info("Yandex Search returned %d results", len(web_results))
         return {"success": True, "data": {"web": web_results}}
