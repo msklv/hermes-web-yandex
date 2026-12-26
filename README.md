@@ -1,150 +1,120 @@
-# hermes-web-yandex
+# Yandex Search for Hermes Agent
 
-[Yandex Search API (v2 web)](https://aistudio.yandex.ru/ru/docs/search-api/concepts/) as a
-**[Hermes Agent](https://hermes-agent.nousresearch.com)** web-search backend plugin.
+[![Tests](https://github.com/msklv/hermes-web-yandex/actions/workflows/tests.yml/badge.svg)](https://github.com/msklv/hermes-web-yandex/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-```
-Hermes web_search  →  Yandex Search API v2 (searchapi.api.cloud.yandex.net)
-```
+**Find Russian-language sources directly from [Hermes Agent](https://hermes-agent.nousresearch.com).**
+This plugin connects the familiar `web_search` tool to [Yandex Search API v2](https://aistudio.yandex.ru/ru/docs/search-api/concepts/).
+Keep your existing prompts and page extractor.
 
-- **Search only** (`supports_extract = False`) — pair with Firecrawl / Tavily / Exa
-  for `web_extract`. Perfect fit for `web.search_backend: yandex` +
-  `web.extract_backend: firecrawl`.
-- **RU-native**: Russian search type (`SEARCH_TYPE_RU`) by default, region `225` (Россия),
-  typo correction enabled — good for Cyrillic queries.
-- Uses an API key (no CAPTCHA / no IP scraping). There is **no official** yandex provider in
-  the Hermes tree (`plugins/web/`) — this is the user-plugin equivalent.
+![Illustrative search for «художественные музеи Москвы» returning ranked links to the Tretyakov Gallery and the Pushkin Museum](docs/search-example.svg)
 
-## Requirements
+[Quick start](#quick-start) · [Get an API key](#get-an-api-key) · [Try a search](#try-a-search) · [Developer guide](#developer-guide)
 
-- Hermes Agent (`hermes` CLI / desktop app).
-- A [Yandex Search API](https://aistudio.yandex.ru/ru/docs/search-api/) key
-  (and optionally a folder id) — see [Credentials](#credentials) below.
-- Python `httpx` available in the Hermes venv (ships with Hermes).
+| What you get | How it works |
+| --- | --- |
+| **Russian search out of the box** | Yandex uses Russian localization, the Russia region and automatic typo correction. |
+| **Ranked sources for your agent** | Hermes gets titles, URLs and positions. The default is 5 results, with a maximum of 20. |
+| **Independent page extraction** | Set only `web.search_backend`. Firecrawl, Tavily or Exa can still read full pages through `web_extract`. |
 
-## Credentials
+## Quick start
 
-There are two environment variables, both placed in `~/.hermes/.env`:
+You'll need the Hermes CLI, Git and a [Yandex API key](#get-an-api-key).
+The plugin uses `httpx` from the Hermes Python environment.
 
-| Variable | Required | Where to get it |
-|---|---|---|
-| `YANDEX_SEARCH_API_KEY` | ✅ yes | [Create an API key](#create-an-api-key) (AI Studio) |
-| `YANDEX_SEARCH_FOLDER_ID` | ⚠️ optional | [Get the folder id](#get-the-folder-id) (AI Studio) |
-
-> **Enter them from the desktop UI** (no manual edit needed): the provider exposes
-> `get_setup_schema()`, so in Hermes Desktop open **Settings → Web Search / `hermes tools`**
-> and type the key (and optional folder id) straight into the Yandex card's fields —
-> it saves to `~/.hermes/.env` for you. A card that says **"No API key required"**
-> is the bug this schema override fixes (it only appears when the provider declares no env vars).
-
-### Create an API key
-
-Yandex AI Studio is part of Yandex Cloud and reuses its auth. This plugin uses an **API key**
-(`Authorization: Api-Key <key>`), which the docs recommend over a short-lived IAM token.
-
-1. Open the **AI Studio console**: <https://aistudio.yandex.cloud/platform/>.
-2. Click **Создать API-ключ** (*Create API key*) in the top-right corner.
-3. *(Optional)* Edit the key description so you can find it later.
-4. Choose the key lifetime.
-5. Click **Создать** (*Create*), then **save the key right away** — it is shown only once
-   and becomes unavailable after the dialog closes.
-
-This automatically creates a service account with the minimal roles you need —
-notably `search-api.webSearch.user` (access to Yandex Search API v2) — so **no extra
-role assignment is required** for this plugin.
-
-To reuse an existing service account instead: in the same console, open **Доступ** (*Access*) →
-tab **API-ключи** → **Создать API-ключ** for the account.
-
-Docs: <https://aistudio.yandex.ru/ru/docs/ai-studio/operations/get-api-key>
-
-### Get the folder id
-
-`YANDEX_SEARCH_FOLDER_ID` is **optional**: for the service-account API key created above,
-Yandex Search API automatically works in the service account's catalog, so you can omit it.
-Pass it only if you want to pin the catalog explicitly.
-
-To get it: in the AI Studio console, hover over the **catalog name** at the top of the screen
-and click the copy icon that appears — the id lands in your clipboard.
-
-Docs: <https://aistudio.yandex.ru/ru/docs/search-api/concepts/web-search> (the `folderId` field)
+### 1. Install the plugin
 
 ```bash
-# ~/.hermes/.env
-YANDEX_SEARCH_API_KEY=AQVN...your-key...
-YANDEX_SEARCH_FOLDER_ID=b1g...your-folder-id...   # optional
-```
-
-## Install
-
-Drop the repo into the Hermes **user** plugin directory and enable it:
-
-```bash
+git clone https://github.com/msklv/hermes-web-yandex.git
+cd hermes-web-yandex
 mkdir -p ~/.hermes/plugins/web/yandex
-# copy files from this repo:
 cp provider.py __init__.py plugin.yaml ~/.hermes/plugins/web/yandex/
-
-# credentials — add to ~/.hermes/.env (see Credentials above)
-#   YANDEX_SEARCH_API_KEY=...
-#   YANDEX_SEARCH_FOLDER_ID=...
-
 hermes plugins enable web-yandex
 ```
 
-## Usage
+### 2. Connect Yandex
 
-Select Yandex for search, keep extraction on Firecrawl:
+In **Hermes Desktop → Settings → Web Search**, open **Yandex Search API (v2 web)**
+and paste your key. You can also use `hermes tools` or add the key directly to
+`~/.hermes/.env`.
+
+```dotenv
+YANDEX_SEARCH_API_KEY=your-api-key
+# Optional, to select a specific Yandex Cloud folder
+# YANDEX_SEARCH_FOLDER_ID=your-folder-id
+```
+
+### 3. Select Yandex for search
 
 ```bash
 hermes config set web.search_backend yandex
-hermes config set web.extract_backend firecrawl   # already your value
 ```
 
-Verify:
+This plugin handles **search only**. If you already have a page extractor, you're done.
+To use a configured Firecrawl account for full pages, run `hermes config set web.extract_backend firecrawl`.
+
+## Try a search
+
+Start a new Hermes session and ask:
+
+> Используй web_search, чтобы найти официальные сайты трёх художественных музеев Москвы. Для каждого укажи название и ссылку.
+
+To check the setup, run `hermes plugins list` and look for **web-yandex** marked
+**enabled**. Then run `hermes config get web` and check for `search_backend: yandex`.
+
+<details>
+<summary>Test the provider directly before switching backends</summary>
+
+Run this from the cloned repository with the Hermes Python environment active
+and `YANDEX_SEARCH_API_KEY` exported in your shell. This sends a real, potentially
+billable search request without changing your Hermes configuration.
 
 ```bash
-hermes plugins list                     # web-yandex  enabled
-hermes config get web                  # search_backend: yandex
+python - <<'PYTHON'
+import json
+from provider import YandexWebSearchProvider
+
+result = YandexWebSearchProvider().search("художественные музеи Москвы", limit=3)
+print(json.dumps(result, ensure_ascii=False, indent=2))
+PYTHON
 ```
 
-Then a `web_search "<запрос>"` call in Hermes will hit the Yandex Search API.
+</details>
 
-## Smoke test without setting the backend
+## Get an API key
 
-From the repo, import the provider with the keys exported and call it directly:
+1. Open [Yandex AI Studio](https://aistudio.yandex.cloud/platform/) and select **Создать API-ключ**.
+2. Choose a lifetime and optionally add a description such as `Hermes`.
+3. Click **Создать** and **copy the key immediately**. It is shown only once.
+4. [Add the key to Hermes](#2-connect-yandex).
 
-```bash
-export YANDEX_SEARCH_API_KEY=... YANDEX_SEARCH_FOLDER_ID=...
-python -c "
-import sys; sys.path.insert(0, '<path-to-hermes-dev>/$HERMES_REPO')
-from plugins.web.yandex.provider import YandexWebSearchProvider
-import json; print(json.dumps(YandexWebSearchProvider().search('кофемашина', limit=3), ensure_ascii=False, indent=2))
-"
-```
+<details>
+<summary>Existing service accounts and optional folder ID</summary>
 
-## Documentation
+To reuse a service account, go to **Доступ → API-ключи → Создать API-ключ**.
+The account needs the `search-api.webSearch.user` role for web search.
 
-- **Yandex Search API — modes & search types (Overview):**
-  <https://aistudio.yandex.ru/ru/docs/search-api/concepts/>
-- Text search & all request parameters (`searchType`, `familyMode`, `groupsOnPage`, `folderId`, …):
-  <https://aistudio.yandex.ru/ru/docs/search-api/concepts/web-search>
-- Authentication (`Api-Key` / IAM token, folder id rules):
-  <https://aistudio.yandex.ru/ru/docs/search-api/api-ref/authentication>
-- Creating an API key:
-  <https://aistudio.yandex.ru/ru/docs/ai-studio/operations/get-api-key>
-- Search regions:
-  <https://aistudio.yandex.ru/ru/docs/search-api/reference/regions>
+Service account keys use the account's folder by default. To select a folder
+explicitly, hover over its name at the top of AI Studio and click the copy icon.
+Set `YANDEX_SEARCH_FOLDER_ID` to the copied ID. If it is unset or empty, the
+plugin checks `FOLDER_ID` before omitting the folder from the request.
 
-## Files
+</details>
 
-- `provider.py` — `YandexWebSearchProvider(WebSearchProvider)`
-- `__init__.py` — `register(ctx)` → `ctx.register_web_search_provider(...)`
-- `plugin.yaml` — `kind: backend`, `provides_web_providers: [yandex]`
-- `LICENSE`, `README.md`
+## Developer guide
 
-## Details
+The [plugin manifest](plugin.yaml) names the plugin `web-yandex`.
+[Registration](__init__.py) exposes [`YandexWebSearchProvider`](provider.py)
+to Hermes as `yandex`.
 
-| | |
+On success, `search()` returns ranked hits in `data.web`. Each hit has a
+`url`, `title`, `description` (currently the same as `title`) and a 1-based
+`position`.
+
+<details>
+<summary>API request, response parsing and retries</summary>
+
+| Setting | Value |
 |---|---|
 | Endpoint | `POST https://searchapi.api.cloud.yandex.net/v2/web/search` |
 | Auth | `Authorization: Api-Key <key>` |
@@ -152,7 +122,7 @@ import json; print(json.dumps(YandexWebSearchProvider().search('кофемаши
 | Region | `225` (Россия), `SEARCH_TYPE_RU` / `LOCALIZATION_RU`, `fixTypoMode` on |
 | Limit | `limit` clamped to `groupsOnPage` [1..20] |
 
-## Reliability in 1.3.0
+### Reliability
 
 The provider sends the region at the top level of the [REST request](https://aistudio.yandex.ru/ru/docs/search-api/api-ref/WebSearch/search).
 It accepts integer limits and integer strings, clamping both the request and the
@@ -168,7 +138,9 @@ A numeric Retry-After of up to 5 seconds increases the delay if needed.
 Longer or unsupported values stop retries. Transport errors and timeouts
 are returned immediately to avoid repeating a possibly billed POST.
 
-## Development
+</details>
+
+### Offline tests
 
 In a separate virtual environment, run the offline tests from the repository root.
 
@@ -183,6 +155,13 @@ CI checks Python 3.10–3.14 with the pinned HTTPX version and runs an additiona
 compatibility check with HTTPX 0.29.0 on Python 3.14. Tests use a stub Hermes
 interface and intercepted HTTP requests. They require no API key.
 
+### Yandex documentation
+
+[Create a key](https://aistudio.yandex.ru/ru/docs/ai-studio/operations/get-api-key) ·
+[Authentication](https://aistudio.yandex.ru/ru/docs/search-api/api-ref/authentication) ·
+[Web search parameters](https://aistudio.yandex.ru/ru/docs/search-api/concepts/web-search) ·
+[Regions](https://aistudio.yandex.ru/ru/docs/search-api/reference/regions)
+
 ## License
 
-MIT
+[MIT](LICENSE)
